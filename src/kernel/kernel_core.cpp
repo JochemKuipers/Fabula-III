@@ -50,10 +50,20 @@ std::u16string GuestUnicodeString(uint32_t p) {
 }
 std::string Utf16ToUtf8(const std::u16string& s) {
   if (s.empty()) return {};
+#ifdef _WIN32
   int n = WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)s.data(), (int)s.size(), nullptr, 0, nullptr, nullptr);
   std::string r(n, 0);
   WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)s.data(), (int)s.size(), r.data(), n, nullptr, nullptr);
   return r;
+#else
+  std::string r;
+  for (char16_t c : s) {
+    if (c < 0x80) r.push_back((char)c);
+    else if (c < 0x800) { r.push_back((char)(0xC0 | (c >> 6))); r.push_back((char)(0x80 | (c & 0x3F))); }
+    else { r.push_back((char)(0xE0 | (c >> 12))); r.push_back((char)(0x80 | ((c >> 6) & 0x3F))); r.push_back((char)(0x80 | (c & 0x3F))); }
+  }
+  return r;
+#endif
 }
 
 // ---------------------------------------------------------------- time

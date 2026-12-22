@@ -3,7 +3,12 @@
 // Windows XAudio2 (5.1 folded to stereo). Same pacing as the ReXGlue/Xenia AudioSystem: each client has a semaphore
 // counting free frame slots; the worker runs the guest callback once per free slot.
 #include <windows.h>
+#ifdef _WIN32
 #include <xaudio2.h>
+#else
+#include <SDL3/SDL.h>
+#include <deque>
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -34,14 +39,25 @@ struct Client {
 };
 
 // One host voice per client: frames are converted to interleaved stereo and queued; OnBufferEnd frees a slot.
-struct Output : IXAudio2VoiceCallback {
+struct Output
+#ifdef _WIN32
+    : IXAudio2VoiceCallback
+#endif
+{
   HANDLE sem;
+#ifdef _WIN32
   IXAudio2SourceVoice* voice = nullptr;
+#else
+  SDL_AudioStream* stream = nullptr;
+  std::mutex qmu;
+  std::deque<std::vector<float>> queued;
+#endif
   std::array<std::vector<float>, kQueuedFrames + 2> bufs;
   uint32_t next = 0;
   std::thread clock;              // fallback when there is no audio device: release slots at the playback rate
   std::atomic<bool> clock_run{false};
   explicit Output(HANDLE s) : sem(s) { for (auto& b : bufs) b.resize(kChannelSamples * 2); }
+#ifdef _WIN32
   void STDMETHODCALLTYPE OnBufferEnd(void*) override { ReleaseSemaphore(sem, 1, nullptr); }
   void STDMETHODCALLTYPE OnVoiceProcessingPassStart(UINT32) override {}
   void STDMETHODCALLTYPE OnVoiceProcessingPassEnd() override {}
@@ -49,31 +65,63 @@ struct Output : IXAudio2VoiceCallback {
   void STDMETHODCALLTYPE OnBufferStart(void*) override {}
   void STDMETHODCALLTYPE OnLoopEnd(void*) override {}
   void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT) override {}
+#endif
 };
 
 std::mutex g_mu;
 Client g_clients[kMaxClients];
 HANDLE g_wake = nullptr;                       // signaled when a client is (un)registered
+#ifdef _WIN32
 IXAudio2* g_xa = nullptr;
 IXAudio2MasteringVoice* g_master = nullptr;
+#endif
 std::once_flag g_init_once;
 rex::audio::XmaDecoder* g_xma = nullptr;
 
+#ifndef _WIN32
+void SDLCALL AudioPull(void* userdata, SDL_AudioStream* stream, int additional, int) {
+  auto* o = (Output*)userdata;
+  while (additional > 0) {
+    std::vector<float> frame;
+    {
+      std::lock_guard lk(o->qmu);
+      if (o->queued.empty()) break;
+      frame = std::move(o->queued.front());
+      o->queued.pop_front();
+    }
+    SDL_PutAudioStreamData(stream, frame.data(), (int)(frame.size() * sizeof(float)));
+    ReleaseSemaphore(o->sem, 1, nullptr);
+    additional -= (int)(frame.size() * sizeof(float));
+  }
+}
+#endif
+
 void HostInit() {
+#ifdef _WIN32
   CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   if (FAILED(XAudio2Create(&g_xa, 0, XAUDIO2_DEFAULT_PROCESSOR))) { g_xa = nullptr; Log("nx: audio: XAudio2Create failed (silent)"); return; }
   if (FAILED(g_xa->CreateMasteringVoice(&g_master, 2, 48000))) { g_xa->Release(); g_xa = nullptr; Log("nx: audio: no output device (silent)"); return; }
   Log("nx: audio: XAudio2 output 48 kHz stereo");
+#else
+  SDL_InitSubSystem(SDL_INIT_AUDIO);
+  Log("nx: audio: SDL output 48 kHz stereo");
+#endif
 }
 
 Output* CreateOutput(HANDLE sem) {
   auto* o = new Output(sem);
+#ifdef _WIN32
   if (g_xa) {
     WAVEFORMATEX wf{}; wf.wFormatTag = WAVE_FORMAT_IEEE_FLOAT; wf.nChannels = 2; wf.nSamplesPerSec = 48000;
     wf.wBitsPerSample = 32; wf.nBlockAlign = 8; wf.nAvgBytesPerSec = 48000 * 8;
     if (SUCCEEDED(g_xa->CreateSourceVoice(&o->voice, &wf, XAUDIO2_VOICE_NOPITCH, 1.0f, o))) { o->voice->Start(); return o; }
     o->voice = nullptr;
   }
+#else
+  SDL_AudioSpec spec{}; spec.format = SDL_AUDIO_F32; spec.channels = 2; spec.freq = 48000;
+  o->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, AudioPull, o);
+  if (o->stream) { SDL_ResumeAudioStreamDevice(o->stream); return o; }
+#endif
   o->clock_run = true;
   o->clock = std::thread([o] {
     auto t = std::chrono::steady_clock::now();
@@ -84,12 +132,20 @@ Output* CreateOutput(HANDLE sem) {
 }
 void DestroyOutput(Output* o) {
   if (!o) return;
+#ifdef _WIN32
   if (o->voice) { o->voice->Stop(); o->voice->FlushSourceBuffers(); o->voice->DestroyVoice(); }
+#else
+  if (o->stream) SDL_DestroyAudioStream(o->stream);
+#endif
   if (o->clock.joinable()) { o->clock_run = false; o->clock.join(); }
   delete o;
 }
 void SubmitFrame(Output* o, const float* frame) {
+#ifdef _WIN32
   if (!o->voice) return;   // clocked fallback releases slots by itself
+#else
+  if (!o->stream) return;
+#endif
   auto& b = o->bufs[o->next]; o->next = (o->next + 1) % o->bufs.size();
   rex::audio::conversion::sequential_6_BE_to_interleaved_2_LE(b.data(), frame, kChannelSamples, rex::audio::GetStereoFold(),
                                                              rex::audio::GetOutputGain());
@@ -98,8 +154,13 @@ void SubmitFrame(Output* o, const float* frame) {
     for (float v : b) peak = std::max(peak, std::fabs(v));
     if (++frames % 1875 == 0) { Log("nx: audio peak %.3f over %u frames", peak, frames); peak = 0; }
   }
+#ifdef _WIN32
   XAUDIO2_BUFFER xb{}; xb.AudioBytes = kChannelSamples * 2 * sizeof(float); xb.pAudioData = (const BYTE*)b.data();
   if (FAILED(o->voice->SubmitSourceBuffer(&xb))) ReleaseSemaphore(o->sem, 1, nullptr);
+#else
+  std::lock_guard lk(o->qmu);
+  o->queued.push_back(b);
+#endif
 }
 
 // Guest worker (Xenia AudioSystem::WorkerThreadMain): runs each client's driver callback once per free frame slot.

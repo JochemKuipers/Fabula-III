@@ -5,7 +5,9 @@ cmake_minimum_required(VERSION 3.25)
 project(fable3_native LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-if(EXISTS "${CMAKE_SOURCE_DIR}/generated/default/fable_3_init.cpp")
+if(DEFINED NX_GEN)
+  set(GEN "${NX_GEN}")
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/generated/default/fable_3_init.cpp")
   set(GEN "${CMAKE_SOURCE_DIR}/generated/default")   # codegen output (out_directory_path in the manifest)
 else()
   set(GEN "${CMAKE_SOURCE_DIR}/generated")
@@ -15,21 +17,41 @@ if(NOT EXISTS "${GEN}/fable_3_init.cpp")
 endif()
 file(GLOB GEN_SRC CONFIGURE_DEPENDS "${GEN}/fable_3_recomp.*.cpp")
 file(GLOB NX_SRC CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/src/*.cpp" "${CMAKE_SOURCE_DIR}/src/*/*.cpp")
+if(UNIX AND NOT APPLE)
+  list(FILTER NX_SRC EXCLUDE REGEX ".*/gpu/(upscaler|sprof)\\.cpp$")
+endif()
 add_executable(fable3 ${GEN_SRC} "${GEN}/fable_3_init.cpp" ${NX_SRC})
 target_include_directories(fable3 PRIVATE include thirdparty/simde "${GEN}")
-target_compile_definitions(fable3 PRIVATE REX_PLATFORM_WIN32=1 NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(fable3 PRIVATE -O2 -w -fno-strict-aliasing -msse4.1 -mavx2 -mfma)
 target_precompile_headers(fable3 PRIVATE "${GEN}/fable_3_pch.h")
-target_link_libraries(fable3 PRIVATE synchronization bcrypt d3d11 d3d12 dxgi d3dcompiler psapi)
-target_include_directories(fable3 PRIVATE thirdparty/fidelityfx/api/include thirdparty/fidelityfx/upscalers/include thirdparty/xess/inc)
 include(thirdparty/ffmpeg.cmake)
 target_sources(fable3 PRIVATE $<TARGET_OBJECTS:nx_avutil> $<TARGET_OBJECTS:nx_avcodec>)
 target_include_directories(fable3 PRIVATE thirdparty/FFmpeg)
-target_link_libraries(fable3 PRIVATE xaudio2 ole32)
-# AMD FSR 3.1 and Intel XeSS runtimes (loaded at run time from the exe's folder; licenses in thirdparty/).
-add_custom_command(TARGET fable3 POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "${CMAKE_SOURCE_DIR}/thirdparty/fidelityfx/bin/amd_fidelityfx_loader_dx12.dll"
-    "${CMAKE_SOURCE_DIR}/thirdparty/fidelityfx/bin/amd_fidelityfx_upscaler_dx12.dll"
-    "${CMAKE_SOURCE_DIR}/thirdparty/xess/bin/libxess.dll"
-    "$<TARGET_FILE_DIR:fable3>")
+if(UNIX AND NOT APPLE)
+  if(NOT DEFINED DXVK_NATIVE)
+    set(DXVK_NATIVE "/tmp/dxvk-native")
+  endif()
+  target_include_directories(fable3 BEFORE PRIVATE src/host)
+  target_include_directories(fable3 PRIVATE "${DXVK_NATIVE}/include/dxvk")
+  target_compile_definitions(fable3 PRIVATE NOMINMAX)
+  find_package(OpenSSL REQUIRED)
+  find_package(SDL3 REQUIRED)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(VKD3D_SHADER REQUIRED IMPORTED_TARGET libvkd3d-shader)
+  target_link_libraries(fable3 PRIVATE OpenSSL::Crypto SDL3::SDL3 PkgConfig::VKD3D_SHADER pthread dl
+    "${DXVK_NATIVE}/lib/libdxvk_d3d11.so" "${DXVK_NATIVE}/lib/libdxvk_dxgi.so")
+  set_target_properties(fable3 PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+  target_link_options(fable3 PRIVATE "-Wl,-rpath,$ORIGIN")
+else()
+  target_compile_definitions(fable3 PRIVATE REX_PLATFORM_WIN32=1 NOMINMAX WIN32_LEAN_AND_MEAN)
+  target_link_libraries(fable3 PRIVATE synchronization bcrypt d3d11 d3d12 dxgi d3dcompiler psapi)
+  target_include_directories(fable3 PRIVATE thirdparty/fidelityfx/api/include thirdparty/fidelityfx/upscalers/include thirdparty/xess/inc)
+  target_link_libraries(fable3 PRIVATE xaudio2 ole32)
+  # AMD FSR 3.1 and Intel XeSS runtimes (loaded at run time from the exe's folder; licenses in thirdparty/).
+  add_custom_command(TARGET fable3 POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${CMAKE_SOURCE_DIR}/thirdparty/fidelityfx/bin/amd_fidelityfx_loader_dx12.dll"
+      "${CMAKE_SOURCE_DIR}/thirdparty/fidelityfx/bin/amd_fidelityfx_upscaler_dx12.dll"
+      "${CMAKE_SOURCE_DIR}/thirdparty/xess/bin/libxess.dll"
+      "$<TARGET_FILE_DIR:fable3>")
+endif()

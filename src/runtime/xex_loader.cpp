@@ -6,6 +6,10 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#ifndef _WIN32
+#include <filesystem>
+#include <openssl/evp.h>
+#endif
 
 namespace nx {
 namespace {
@@ -17,6 +21,7 @@ const uint8_t kDevKey[16] = {0};
 
 // AES-128 decrypt: ECB (single block) or CBC with zero IV over a buffer.
 bool AesDecrypt(const uint8_t* key, bool cbc, const uint8_t* in, uint8_t* out, size_t len) {
+#ifdef _WIN32
   BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_KEY_HANDLE k = nullptr; bool ok = false;
   if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, nullptr, 0) != 0) return false;
   BCryptSetProperty(alg, BCRYPT_CHAINING_MODE, (PUCHAR)(cbc ? BCRYPT_CHAIN_MODE_CBC : BCRYPT_CHAIN_MODE_ECB),
@@ -28,11 +33,27 @@ bool AesDecrypt(const uint8_t* key, bool cbc, const uint8_t* in, uint8_t* out, s
   }
   BCryptCloseAlgorithmProvider(alg, 0);
   return ok;
+#else
+  EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+  if (!ctx) return false;
+  uint8_t iv[16] = {};
+  int n = 0, tail = 0;
+  bool ok = EVP_DecryptInit_ex(ctx, cbc ? EVP_aes_128_cbc() : EVP_aes_128_ecb(), nullptr, key, cbc ? iv : nullptr) == 1 &&
+            EVP_CIPHER_CTX_set_padding(ctx, 0) == 1 &&
+            EVP_DecryptUpdate(ctx, out, &n, in, (int)len) == 1 &&
+            EVP_DecryptFinal_ex(ctx, out + n, &tail) == 1;
+  EVP_CIPHER_CTX_free(ctx);
+  return ok;
+#endif
 }
 }  // namespace
 
 bool LoadXexImage(const std::wstring& path, XexImage& out, std::string& error) {
+#ifdef _WIN32
   std::ifstream f(path, std::ios::binary);
+#else
+  std::ifstream f(NxPath(path), std::ios::binary);
+#endif
   if (!f) { error = "cannot open XEX"; return false; }
   f.seekg(0, std::ios::end); std::vector<uint8_t> x((size_t)f.tellg()); f.seekg(0); f.read((char*)x.data(), x.size());
   if (x.size() < 0x1000 || memcmp(x.data(), "XEX2", 4) != 0) { error = "not an XEX2 file"; return false; }

@@ -21,6 +21,7 @@ namespace {
 // the file/streaming threads (long black screen after the logo) and the vblank pacing. Same as Xenia win32_high_freq.
 struct TimerResolution {
   TimerResolution() {
+#ifdef _WIN32
     using SetFn = LONG(NTAPI*)(ULONG, BOOLEAN, PULONG);
     using QueryFn = LONG(NTAPI*)(PULONG, PULONG, PULONG);
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
@@ -34,6 +35,7 @@ struct TimerResolution {
     st.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
     st.ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
     SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &st, sizeof st);
+#endif
   }
 } timer_resolution;
 

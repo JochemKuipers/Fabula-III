@@ -286,7 +286,7 @@ int16_t StickFromMouse(float v) {   // v: mouse counts/s * sensitivity -> stick 
 void WindowKeyboardMerge(uint16_t& buttons, int16_t& lx, int16_t& ly, int16_t& rx, int16_t& ry, uint8_t& lt, uint8_t& rt,
                          bool pad_connected) {
   static ULONGLONG last_poll = GetTickCount64();
-  ULONGLONG now = GetTickCount64(); float dt = std::max(1ull, now - last_poll) / 1000.f; last_poll = now;
+  ULONGLONG now = GetTickCount64(); float dt = std::max<ULONGLONG>(1, now - last_poll) / 1000.f; last_poll = now;
   int mdx = g_mouse_dx.exchange(0), mdy = g_mouse_dy.exchange(0);
   g_pad_connected.store(pad_connected);
   if (pad_connected && !g_input.mnk) return;

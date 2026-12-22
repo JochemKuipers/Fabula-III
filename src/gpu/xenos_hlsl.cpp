@@ -420,7 +420,15 @@ struct Translator {
           float ex = 1.5f / 1024.f, px = in.offset_x() + ex, py = (in.dimension() == xe::FetchOpDimension::k1D ? 0.f : in.offset_y()) + ex;
           e.L("float2 tuv = %s;", uv.c_str());
           std::string lod = "0"; if (in.use_register_lod() && in.lod_bias() == 0.f) lod = "xe_texlod"; else if (in.use_register_lod()) { char lb[48]; snprintf(lb, sizeof lb, "(xe_texlod + %.9g)", in.lod_bias()); lod = lb; }  // HZB reducer: offsets in the selected mip (ReX fable3_hzb_mip_offsets)
-          if (pixel && in.use_computed_lod() && !in.use_register_lod() && !in.unnormalized_coordinates()) { e.L("float xl = tex%u.CalculateLevelOfDetail(smp%u, tuv);", slot, slot); lod = "xl"; }
+          if (pixel && in.use_computed_lod() && !in.use_register_lod() && !in.unnormalized_coordinates()) {
+#ifdef _WIN32
+            e.L("float xl = tex%u.CalculateLevelOfDetail(smp%u, tuv);", slot, slot);
+#else
+            // vkd3d's HLSL compiler has no Texture2D.CalculateLevelOfDetail.
+            e.L("uint xlw, xlh, xll; tex%u.GetDimensions(0, xlw, xlh, xll); float2 xld = ddx(tuv) * float2(xlw, xlh), xly = ddy(tuv) * float2(xlw, xlh); float xl = 0.5 * log2(max(max(dot(xld, xld), dot(xly, xly)), 1e-8));", slot);
+#endif
+            lod = "xl";
+          }
           e.L("tv = xpoint(tex%u, tuv, float2(%.9g, %.9g), tsw[%u][%u], %s, %s, %s);", slot, px, py, slot >> 2, slot & 3, lod.c_str(), in.unnormalized_coordinates() ? "true" : "false", xk.c_str());
         } else {
         static const bool nooff = getenv("NX_NOFETCHOFFSET") != nullptr;

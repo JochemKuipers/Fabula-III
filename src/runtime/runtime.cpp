@@ -17,6 +17,9 @@
 #include <map>
 #include <cstring>
 #include <thread>
+#ifndef _WIN32
+#include <filesystem>
+#endif
 
 extern PPCFuncMapping PPCFuncMappings[];
 
@@ -93,7 +96,12 @@ bool fable3_hook_consume_occlusion_readback(PPCRegister& r7) {
 namespace nx {
 
 static bool LoadFile(const std::wstring& p, std::vector<uint8_t>& out) {
-  std::ifstream f(p, std::ios::binary); if (!f) return false;
+#ifdef _WIN32
+  std::ifstream f(p, std::ios::binary);
+#else
+  std::ifstream f(NxPath(p), std::ios::binary);
+#endif
+  if (!f) return false;
   f.seekg(0, std::ios::end); out.resize((size_t)f.tellg()); f.seekg(0);
   f.read((char*)out.data(), out.size()); return true;
 }
