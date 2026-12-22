@@ -32,6 +32,9 @@ Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
 try {
   $files = @{ "Fable3Launcher.exe" = $exe;
+              "setup.sh" = (Join-Path $root "setup.sh");
+              "build-linux.sh" = (Join-Path $root "build-linux.sh");
+              "run-linux.sh" = (Join-Path $root "run-linux.sh");
               "recomplauncher.json" = (Join-Path $root "recomplauncher.json");
               "README.md" = (Join-Path $root "README.md") }
   foreach ($entry in $files.Keys) {

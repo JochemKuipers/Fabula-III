@@ -34,7 +34,8 @@ function Get-Relative($baseDir, $items) {
 }
 
 # Project files
-$srcFiles = @("CMakeLists.txt", "fable_3_manifest.toml", "fable3_switch_tables.toml", "LICENSE.rexglue-xenia")
+$srcFiles = @("CMakeLists.txt", "fable_3_manifest.toml", "fable3_switch_tables.toml", "LICENSE.rexglue-xenia",
+              "cmake/windows-msvc-cross.cmake")
 foreach ($dir in @("src", "include", "thirdparty")) {
   $srcFiles += Get-Relative $repo (Get-ChildItem (Join-Path $repo $dir) -File -Recurse |
     Where-Object { $_.Name -ne "rexglue-sdk-fable3.patch" -and $_.FullName -notlike "*\ffmpeg-overlay-build\*" })

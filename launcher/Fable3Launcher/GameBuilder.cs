@@ -28,6 +28,35 @@ public sealed class GameBuilder
         _progress = progress;
     }
 
+    /// <summary>Unpacks the payload and runs rexglue codegen. Used by Linux setup.sh; no compiler needed.</summary>
+    public async Task UnpackAndCodegenAsync(CancellationToken cancel)
+    {
+        Directory.CreateDirectory(_layout.RecompDir);
+        await using var log = new StreamWriter(_layout.BuildLogPath, append: false, Encoding.UTF8) { AutoFlush = true };
+        _log = log;
+        Log($"Fable III Recompiled codegen, payload {Payload.Version}, {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+
+        _progress("Preparing the project…", -1, "Unpacking the codegen tool and project files.");
+        await Task.Run(() =>
+        {
+            Payload.ExtractSdk(_layout.SdkDir);
+            Payload.ExtractSources(_layout.SrcDir);
+            PointManifestAtGame();
+        }, cancel);
+
+        _progress("Generating C++ from default.xex…", -1, "rexglue codegen (about 5 to 15 minutes)");
+        await RunAsync(Path.Combine(_layout.SdkDir, "bin", "rexglue.exe"), "codegen fable_3_manifest.toml",
+                       env: null, cancel);
+    }
+
+    /// <summary>Writes recomp\native.stamp after a successful Linux cross-compile.</summary>
+    public void WriteStamp()
+    {
+        if (!File.Exists(_layout.ExePath))
+            throw new InvalidOperationException("fable3.exe is missing; cannot stamp the build.");
+        File.WriteAllText(_layout.BuildStampPath, _layout.ExpectedBuildStamp());
+    }
+
     public async Task BuildAsync(CancellationToken cancel)
     {
         Directory.CreateDirectory(_layout.RecompDir);
@@ -155,7 +184,7 @@ public sealed class GameBuilder
         return (int)Math.Clamp(Math.Min(Environment.ProcessorCount, ramGb / 3), 1, 64);
     }
 
-    private async Task RunAsync(string exe, string arguments, Dictionary<string, string> env,
+    private async Task RunAsync(string exe, string arguments, Dictionary<string, string>? env,
                                 CancellationToken cancel, Action<string>? onLine = null)
     {
         Log($"> {Path.GetFileName(exe)} {arguments}");
@@ -167,8 +196,11 @@ public sealed class GameBuilder
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
-        start.Environment.Clear();
-        foreach (var (key, value) in env) start.Environment[key] = value;
+        if (env != null)
+        {
+            start.Environment.Clear();
+            foreach (var (key, value) in env) start.Environment[key] = value;
+        }
 
         using var process = new Process { StartInfo = start };
         string lastLine = "";

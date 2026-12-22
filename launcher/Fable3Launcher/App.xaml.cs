@@ -13,9 +13,10 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        if (e.Args.Contains("--setup"))
+        if (e.Args.Contains("--setup") || e.Args.Contains("--extract-only") ||
+            e.Args.Contains("--unpack-and-codegen") || e.Args.Contains("--stamp-build"))
         {
-            // RecompLauncher's prepare step: no window.
+            // RecompLauncher's prepare step, and the Linux setup.sh helpers: no window.
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             int code = await HeadlessSetup.RunAsync(e.Args);
             Shutdown(code);

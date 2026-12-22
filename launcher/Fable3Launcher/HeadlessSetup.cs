@@ -9,6 +9,7 @@ namespace Fable3Launcher;
 /// Extracts the disc (unless game\ already holds the right version), installs the
 /// missing build tools and recompiles the game. Progress goes to stdout and to
 /// recomp\setup.log. Exit codes are listed in recomplauncher.json.
+/// Linux setup.sh uses --extract-only, --unpack-and-codegen and --stamp-build.
 /// </summary>
 public static class HeadlessSetup
 {
@@ -24,7 +25,9 @@ public static class HeadlessSetup
     {
         var layout = new GameLayout();
         Directory.CreateDirectory(layout.RecompDir);
-        await using var log = new StreamWriter(Path.Combine(layout.RecompDir, "setup.log"), false, Encoding.UTF8)
+        bool helper = args.Contains("--extract-only") || args.Contains("--unpack-and-codegen") ||
+                      args.Contains("--stamp-build");
+        await using var log = new StreamWriter(Path.Combine(layout.RecompDir, "setup.log"), append: helper, Encoding.UTF8)
             { AutoFlush = true };
         string lastPhase = "";
         void Progress(string phase, double fraction, string detail)
@@ -41,6 +44,21 @@ public static class HeadlessSetup
         bool acceptLicense = args.Contains("--accept-build-tools-license");
         bool ptbr = args.Contains("--ptbr");
         var cancel = CancellationToken.None;
+
+        if (args.Contains("--stamp-build"))
+        {
+            try
+            {
+                new GameBuilder(layout, new Toolchain(), Progress).WriteStamp();
+                Say("Build stamp written.");
+                return Ok;
+            }
+            catch (Exception ex)
+            {
+                Say("Stamping the build failed: " + ex.Message);
+                return BuildFailed;
+            }
+        }
 
         // 1. Game files
         try
@@ -74,6 +92,34 @@ public static class HeadlessSetup
         {
             Say(ex.Message);
             return WrongGame;
+        }
+
+        if (args.Contains("--extract-only")) return Ok;
+
+        if (args.Contains("--unpack-and-codegen"))
+        {
+            if (!Payload.IsPresent)
+            {
+                Say("This launcher build has no payload.");
+                return BuildFailed;
+            }
+            try
+            {
+                await new GameBuilder(layout, new Toolchain(), Progress).UnpackAndCodegenAsync(cancel);
+            }
+            catch (Exception ex)
+            {
+                Say("Codegen failed: " + ex.Message);
+                return BuildFailed;
+            }
+            Say("Codegen finished.");
+            return Ok;
+        }
+
+        if (Wine.IsPresent)
+        {
+            Say("On Linux, run setup.sh (Visual Studio Build Tools cannot be installed under Wine/Proton).");
+            return ToolsFailed;
         }
 
         // 2. Build tools

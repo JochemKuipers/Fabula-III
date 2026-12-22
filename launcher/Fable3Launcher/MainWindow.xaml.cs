@@ -268,6 +268,13 @@ public partial class MainWindow : Window
     // ---------------------------------------------------- step 2: build tools
     private async void OnTools(object sender, RoutedEventArgs e)
     {
+        if (Wine.IsPresent)
+        {
+            MessageBox.Show(this,
+                "On Linux, run setup.sh. Visual Studio Build Tools cannot be installed under Wine/Proton.",
+                AppName, MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
         var lines = new List<string>();
         if (_tools.CmakeExe == null || _tools.NinjaExe == null)
             lines.Add("•  CMake and Ninja (portable, about 50 MB, into the recomp folder)");

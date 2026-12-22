@@ -69,6 +69,9 @@ public sealed class ToolInstaller
 
         if (!tools.VisualStudioOk)
         {
+            if (Wine.IsPresent)
+                throw new InvalidOperationException(
+                    "Visual Studio Build Tools cannot be installed under Wine/Proton. On Linux, run setup.sh.");
             string setup = await DownloadAsync(Toolchain.VsBootstrapperUrl, "Visual Studio Build Tools", cancel);
             const string components = "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended";
             if (tools.OutdatedBuildTools != null)
@@ -132,7 +135,8 @@ public sealed class ToolInstaller
 
     private static async Task<int> RunElevatedAsync(string exe, string arguments, CancellationToken cancel)
     {
-        var start = new ProcessStartInfo(exe, arguments) { UseShellExecute = true, Verb = "runas" };
+        var start = new ProcessStartInfo(exe, arguments) { UseShellExecute = true };
+        if (!Wine.IsPresent) start.Verb = "runas";
         Process process;
         try
         {

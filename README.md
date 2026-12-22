@@ -98,6 +98,12 @@ jogo, ligue **Start the game directly** na aba Settings. Os saves entram nos bac
 do launcher. Tudo isso vem do arquivo `recomplauncher.json`, que vai em cada
 release.
 
+No Linux o RecompLauncher usa `setup.sh`: o disco e o codegen ainda passam pelo
+Proton, mas o jogo em si é um binário Linux nativo (`recomp/out-linux/build/fable3`),
+com SDL3 e DXVK Native. O Play chama `run-linux.sh`. Reserve uns 20 GB livres,
+tenha `umu-run` (o RecompLauncher já traz) e os pacotes SDL3, vkd3d, OpenSSL,
+Meson, CMake, Ninja e clang.
+
 > **"O Windows protegeu o computador"**: o launcher não tem assinatura digital
 > paga, então o SmartScreen pode mostrar esse aviso. Clique em
 > **Mais informações → Executar assim mesmo**. Se preferir, compile você mesmo a
