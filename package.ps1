@@ -36,10 +36,29 @@ try {
               "build-linux.sh" = (Join-Path $root "build-linux.sh");
               "run-linux.sh" = (Join-Path $root "run-linux.sh");
               "recomplauncher.json" = (Join-Path $root "recomplauncher.json");
-              "README.md" = (Join-Path $root "README.md") }
+              "README.md" = (Join-Path $root "README.md");
+              "CMakeLists.txt" = (Join-Path $root "CMakeLists.txt");
+              "fable_3_manifest.toml" = (Join-Path $root "fable_3_manifest.toml");
+              "fable3_switch_tables.toml" = (Join-Path $root "fable3_switch_tables.toml");
+              "LICENSE.rexglue-xenia" = (Join-Path $root "LICENSE.rexglue-xenia");
+              "tools/extract_xiso.py" = (Join-Path $root "tools/extract_xiso.py");
+              "tools/test_extract_xiso.py" = (Join-Path $root "tools/test_extract_xiso.py");
+              "tools/apply_ptbr.py" = (Join-Path $root "tools/apply_ptbr.py");
+              "tools/translation/babel.py" = (Join-Path $root "tools/translation/babel.py");
+              "translation/pt-br.json.gz" = (Join-Path $root "translation/pt-br.json.gz");
+              "thirdparty/rexglue-sdk-fable3.patch" = (Join-Path $root "thirdparty/rexglue-sdk-fable3.patch") }
   foreach ($entry in $files.Keys) {
     [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $files[$entry], "$name/$entry",
       [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+  }
+  foreach ($dir in @("src", "include", "thirdparty")) {
+    Get-ChildItem (Join-Path $root $dir) -File -Recurse |
+      Where-Object { $_.Name -ne "rexglue-sdk-fable3.patch" -and $_.FullName -notlike "*\ffmpeg-overlay-build\*" -and $_.FullName -notlike "*/ffmpeg-overlay-build/*" } |
+      ForEach-Object {
+        $rel = $_.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, "$name/$rel",
+          [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+      }
   }
 } finally { $archive.Dispose() }
 

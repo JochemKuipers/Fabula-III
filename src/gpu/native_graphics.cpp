@@ -485,9 +485,11 @@ bool EnsureRectGS() {
   if (rect_gs) return true;
   std::string src = "struct V { float4 pos : SV_Position;\n";
   for (int i = 0; i < 18; ++i) { char b[64]; snprintf(b, sizeof b, "  float4 i%d : TEXCOORD%d;\n", i, i); src += b; }
-  src += "};\n[maxvertexcount(4)] void main(triangle V v[3], inout TriangleStream<V> s) {\n  V a = v[0], b = v[1], c = v[2], d;\n  d.pos = a.pos - b.pos + c.pos;\n";
+  // vkd3d writes the fourth vertex into the GS output register before the earlier Appends, then the last emit
+  // reuses whatever that register holds after the third vertex. Build the fourth vertex only after those emits.
+  src += "};\n[maxvertexcount(4)] void main(triangle V v[3], inout TriangleStream<V> s) {\n  V a = v[0], b = v[1], c = v[2], d;\n  s.Append(b); s.Append(a); s.Append(c);\n  d.pos = a.pos - b.pos + c.pos;\n";
   for (int i = 0; i < 18; ++i) { char b[96]; snprintf(b, sizeof b, "  d.i%d = a.i%d - b.i%d + c.i%d;\n", i, i, i, i); src += b; }
-  src += "  s.Append(b); s.Append(a); s.Append(c); s.Append(d);\n}\n";
+  src += "  s.Append(d);\n}\n";
   ComPtr<ID3DBlob> blob;
   if (!Compile(src, "gs_5_0", "rect_gs", blob)) return false;
   return SUCCEEDED(device->CreateGeometryShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &rect_gs));
@@ -710,11 +712,13 @@ static bool ShmOn() {
     hr = device->CreateShaderResourceView(shm_buf.Get(), &v, &shm_srv);
   }
   if (SUCCEEDED(hr)) {
-    D3D11_UNORDERED_ACCESS_VIEW_DESC u{}; u.Format = DXGI_FORMAT_R32_TYPELESS; u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-    u.Buffer.FirstElement = 0; u.Buffer.NumElements = 1u << 27; u.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    // vkd3d's HLSL compiler has no atomics on RWByteAddressBuffer, so the memexport patch writes this buffer as uints.
+    D3D11_UNORDERED_ACCESS_VIEW_DESC u{}; u.Format = DXGI_FORMAT_R32_UINT; u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    u.Buffer.FirstElement = 0; u.Buffer.NumElements = 1u << 27;
     hr = device->CreateUnorderedAccessView(shm_buf.Get(), &u, &shm_uav);
   }
-  if (FAILED(hr)) { shm_uav.Reset(); shm_srv.Reset(); shm_buf.Reset(); Log("nx: shared memory buffer failed (hr=%08X): per-range vertex buffers", (unsigned)hr); return false; }
+  if (FAILED(hr)) { shm_uav.Reset(); Log("nx: shared memory patch view failed (hr=%08X): memexport uses the CPU path", (unsigned)hr); hr = S_OK; }
+  if (FAILED(hr) || !shm_srv) { shm_uav.Reset(); shm_srv.Reset(); shm_buf.Reset(); Log("nx: shared memory buffer failed (hr=%08X): per-range vertex buffers", (unsigned)hr); return false; }
   shm_ph.assign(kShmPages, 0); shm_ps.assign(kShmPages, 0); shm_pchk.assign(kShmPages, ~0u); shm_pup.assign(kShmPages, 0); shm_pst.assign(kShmPages, 0);
   shm_pep.assign(kShmPages, 0); shm_pflt.assign(kShmPages, 0);
   shm_state = 1; Log("nx: shared memory buffer on (512 MB, 4 KB pages validated by hash)");
@@ -3009,13 +3013,14 @@ static bool MexGuardTry(uint32_t addr, uint32_t size, uint64_t seq_limit) {
   }
   return true;
 }
+static int mex_patch_state = 0;  // 0 not tried, 1 ready, -1 unavailable (CPU memexport)
 static int MexOverlap(uint32_t addr, uint32_t size) {
   if (mex_pending.empty()) return 0;
   addr &= 0x1FFFFFFF; int r = 0;
   for (auto& p : mex_pending) {
     auto it = mex_range.find(p.vs);
     if (!MexMayWrite(p, addr, size)) continue;
-    if (it == mex_range.end() || !p.gsrv) {
+    if (it == mex_range.end() || !p.gsrv || mex_patch_state < 0) {
       static std::set<uint64_t> told; if (told.insert(p.vs ^ ((uint64_t)addr << 1)).second && told.size() < 40)
         Log("nx: MEXWAIT vfetch %08X+%X waits for vs=%016llX (%s, cap=%d)", addr, size, (unsigned long long)p.vs, it == mex_range.end() ? "no range" : "no gpu copy", mex_gpu_cap[p.vs]);
       return 2;
@@ -3041,7 +3046,7 @@ static void MexPatchGpu(RawBuf* e, uint32_t addr, uint32_t size_dwords, uint32_t
     std::string src = std::string(hdr) + R"HLSL(
 // MexApply (Xenia ExportToMemory) on the GPU: stream-out records -> the host copy of a vertex fetch range.
 ByteAddressBuffer rec : register(t0);
-RWByteAddressBuffer dst : register(u0);
+RWStructuredBuffer<uint> dst : register(u0);
 cbuffer P : register(b0) { uint cbase; uint csize; uint cend; uint count; uint clo; uint chi; uint pad0; uint pad1; };
 uint Swap(uint v, uint e) { if (e == 1u || e == 2u) v = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu); if (e == 2u || e == 3u) v = (v << 16) | (v >> 16); return v; }
 float Clean(float f) { uint u = asuint(f); return ((u & 0x7F800000u) == 0x7F800000u && (u & 0x7FFFFFu) != 0u) ? 0.0 : f; }
@@ -3133,29 +3138,31 @@ uint Pack(float4 v, uint4 wd, bool sgn, bool integer) {
       uint ga = addr & ~3u, sh = (addr & 3u) * 8u, lm = sz == 0u ? 0xFFu : 0xFFFFu;
       if (ga < cbase + clo * 4u || ga >= cbase + chi * 4u) continue;
       uint mk = Swap(lm << sh, cend), vl = Swap((Swap(q.x, e) & lm) << sh, cend), old;
-      dst.InterlockedAnd(ga - cbase, ~mk, old); dst.InterlockedOr(ga - cbase, vl, old);
+      InterlockedAnd(dst[(ga - cbase) >> 2], ~mk, old); InterlockedOr(dst[(ga - cbase) >> 2], vl, old);
       continue;
     }
     [unroll] for (uint i = 0u; i < 4u; ++i) {
       if (i >= nd) break;
       uint ga = addr + i * 4u;
       if (ga < cbase + clo * 4u || ga >= cbase + chi * 4u) continue;
-      dst.Store(ga - cbase, Swap(Swap(q[i], e), cend));
+      dst[(ga - cbase) >> 2] = Swap(Swap(q[i], e), cend);
     }
   }
 }
 )HLSL";
     ComPtr<ID3DBlob> b;
-    if (!Compile(src, "cs_5_0", "mexpatch", b) || FAILED(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &mex_patch_cs))) { Log("nx: memexport GPU patch shader failed"); return; }
+    if (mex_patch_state < 0) return;
+    if (!Compile(src, "cs_5_0", "mexpatch", b) || FAILED(device->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &mex_patch_cs))) { mex_patch_state = -1; Log("nx: memexport GPU patch shader failed"); return; }
     D3D11_BUFFER_DESC d{}; d.ByteWidth = 32; d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    device->CreateBuffer(&d, nullptr, &mex_patch_cb);
+    if (FAILED(device->CreateBuffer(&d, nullptr, &mex_patch_cb))) { mex_patch_state = -1; Log("nx: memexport GPU patch shader failed"); return; }
+    mex_patch_state = 1;
   }
   if (!mex_patch_cs || !mex_patch_cb) return;
   if (!e) { ShmPatch(addr, hi); return; }  // shared memory: [addr, hi) = the guest range being fetched
   if (!e->uav) {
-    D3D11_UNORDERED_ACCESS_VIEW_DESC u{}; u.Format = DXGI_FORMAT_R32_TYPELESS; u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-    u.Buffer.NumElements = size_dwords; u.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
-    if (FAILED(device->CreateUnorderedAccessView(e->buf.Get(), &u, &e->uav))) return;
+    D3D11_UNORDERED_ACCESS_VIEW_DESC u{}; u.Format = DXGI_FORMAT_R32_UINT; u.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    u.Buffer.NumElements = size_dwords;
+    if (FAILED(device->CreateUnorderedAccessView(e->buf.Get(), &u, &e->uav))) { MexGuard(addr, size_dwords * 4); return; }
   }
   (void)lo; (void)hi;
   context->CSSetShader(mex_patch_cs.Get(), nullptr, 0);
@@ -3239,7 +3246,8 @@ static void ShmPatch(uint32_t lo, uint32_t hi) {
   size_t first = SIZE_MAX;
   for (size_t i = 0; i < mex_pending.size(); ++i) { auto& p = mex_pending[i]; if (p.gsrv && !p.shm_patched && MexMayWrite(p, lo, hi - lo)) { first = i; break; } }
   if (first == SIZE_MAX) return;
-  if (!mex_patch_cs || !mex_patch_cb) { MexPatchGpu(nullptr, lo, 0, 0, 0, hi); return; }  // creates the CS, then comes back here
+  if (!mex_patch_cs || !mex_patch_cb) { MexPatchGpu(nullptr, lo, 0, 0, 0, hi); if (mex_patch_cs && mex_patch_cb && shm_uav) return ShmPatch(lo, hi); }
+  if (!mex_patch_cs || !mex_patch_cb || !shm_uav) { MexGuard(lo, hi - lo); ShmValidate(lo, hi); return; }  // shader or view missing: apply on the CPU, then refresh the host copy
   context->CSSetShader(mex_patch_cs.Get(), nullptr, 0);
   BindShadowInvalidate();  // the UAV unbinds the shared memory SRV from the VS slots
   ID3D11UnorderedAccessView* uav = shm_uav.Get(); context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);

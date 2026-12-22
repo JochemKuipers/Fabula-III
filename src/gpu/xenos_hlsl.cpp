@@ -702,9 +702,16 @@ float4 xswz(float4 v, uint s) {
 // Point-filtered fetch (tfetch with mag/min forced to point, as Xenia honours): exact texel Load with the fetch constant's
 // address mode (tsw bits 26..28 = clamp_x, 29..31 = clamp_y; 0 wrap, 1 mirror, otherwise clamp).
 int xaddr(int i, int n, uint m) {
-  if (m == 0u) return ((i % n) + n) % n;
-  if (m == 1u) { int p = ((i % (2 * n)) + 2 * n) % (2 * n); return p < n ? p : 2 * n - 1 - p; }
-  return clamp(i, 0, n - 1);
+  // Integer modulo makes vkd3d drop the X texel index, so point fetches sample one column.
+  float f = (float)i;
+  float d = max((float)n, 1.0);
+  if (m == 0u) f = f - d * floor(f / d);
+  else if (m == 1u) {
+    float p = d + d;
+    f = f - p * floor(f / p);
+    if (f >= d) f = p - 1.0 - f;
+  } else f = clamp(f, 0.0, d - 1.0);
+  return (int)f;
 }
 // Resolution scale of a pixel-shader texture slot (XeTex xe_tsc, 1 unless bound to a scaled resolve): fetch
 // offsets and unnormalized coordinates are in guest texels.
@@ -714,8 +721,9 @@ float4 xpoint(Texture2D<float4> t, float2 uv, float2 off, uint s, float lod, boo
   uint lv = min((uint)max(round(lod), 0.0), l - 1u);
   t.GetDimensions(lv, w, h, l);
   int2 i = int2(floor(unnorm ? (uv + off) * k : uv * float2(w, h) + off * k));
-  i.x = xaddr(i.x, (int)w, (s >> 26u) & 7u); i.y = xaddr(i.y, (int)h, (s >> 29u) & 7u);
-  return t.Load(int3(i, lv));
+  i.x = xaddr(i.x, (int)w, (s >> 26u) & 7u);
+  i.y = xaddr(i.y, (int)h, (s >> 29u) & 7u);
+  return t.Load(int3(i, (int)lv));
 }
 static float4 r[64];
 static float xe_texlod = 0;
